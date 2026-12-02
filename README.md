@@ -2,25 +2,19 @@
   <img src="assets/CastoriceWish-icon.png" alt="CastoriceWish App 图标" width="160">
 </p>
 
-# CastoriceWish · Releases
+# CastoriceWish · 旧发行仓库
 
-本仓库是 **CastoriceWish**（原神 / 崩坏：星穹铁道 Windows 抽卡记录工具）的**公开发行渠道**，只提供经过确认的发行版本与使用说明，不存放开发源代码。
+> [!IMPORTANT]
+> **CastoriceWish 的发行已迁移到源码仓库。** Windows x64 便携版请前往 [下载最新稳定版](https://github.com/sirarikako/CastoriceWish/releases/latest)。所有后续版本均在 [CastoriceWish](https://github.com/sirarikako/CastoriceWish) 发布。
 
-## 下载和升级
+## 从旧版本升级
 
-- 前往 [Releases](https://github.com/sirarikako/CastoriceWish.Releases/releases) 下载最新的稳定版。
-- **CastoriceWish-Portable.exe**：Windows x64 便携版，无需安装；运行环境需要 Microsoft WebView2 Runtime。
-- **CastoriceWish-Portable.zip**：包含便携版和使用说明等附属文件。
-- 升级时仅替换 EXE，**保留其同级的 `CastoriceWish_Data` 文件夹**。请先关闭旧版本，不要同时使用多个版本访问同一份数据。
+- 使用 **v0.3.36** 的用户可在应用内先升级到 [v0.3.38 过渡版](https://github.com/sirarikako/CastoriceWish.Releases/releases/tag/v0.3.38)。
+- 升级到 **v0.3.38** 后，再在应用内检查更新，即可从新仓库获取后续版本。
+- 也可以从新仓库下载最新版，完全退出旧版后，在原目录替换 `CastoriceWish-Portable.exe`。请保留同级的 `CastoriceWish_Data` 文件夹，避免让多个版本同时访问同一份数据。
 
-## 版本和安全
+## 历史版本
 
-每个正式版本以 `vX.Y.Z` Tag 发布；下载前可参考 Release 的更新说明和 SHA-256 校验文件。程序的自动更新功能仍在开发中，**不要将校验哈希误认为数字签名**。发布前由开发仓库完成构建和验证，本仓库仅分发已生成的文件。
+本仓库保留 [历史发行版本](https://github.com/sirarikako/CastoriceWish.Releases/releases) 以及供旧版应用检查更新的 GitHub Pages 清单。**v0.3.38 是本仓库最后一个发行版本。**
 
-本仓库不需要用户提供 GitHub Token。不要在 Issue、讨论或反馈中发布抽卡授权链接、私人 Token、个人账号档案或其他敏感信息。
-
-## 发布仓库的边界
-
-- `main` 仅维护本说明等轻量公共文档；正式安装文件作为 GitHub Release Assets 发布，**不提交到 Git 历史**。
-- 不包含私有开发仓库的源代码、构建源文件列表、开发者密钥、日志和测试档案。
-- 测试版与诊断版不得标为正式的 Latest Release。
+使用说明见 [CastoriceWish README](https://github.com/sirarikako/CastoriceWish#readme)。问题反馈请前往 [新仓库 Issues](https://github.com/sirarikako/CastoriceWish/issues)，请勿公开抽卡授权链接、GitHub Token 或个人档案。
