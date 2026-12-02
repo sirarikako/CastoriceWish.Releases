@@ -1,0 +1,122 @@
+name: Diagnose official CastoriceWish Windows startup
+run-name: Compare official v0.3.36 and v0.3.38 native startup
+
+on:
+  push:
+    branches: [ops/publish-v0.3.38-legacy]
+    paths: ['.github/workflows/verify-v0.3.38-webview-startup.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  online-upgrade:
+    if: github.repository == 'sirarikako/CastoriceWish.Releases'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Download and verify the two official EXEs
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $exeName = 'CastoriceWish-Portable.exe'
+          $fixtures = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'castoricewish-bridge-input')
+          $old = New-Item -ItemType Directory (Join-Path $fixtures.FullName 'old')
+          $new = New-Item -ItemType Directory (Join-Path $fixtures.FullName 'new')
+          function Get-VerifiedFixture($Directory, $Repository, $Version, $Digest) {
+            $exe = Join-Path $Directory.FullName $exeName
+            curl.exe --fail --silent --show-error --location --connect-timeout 12 --max-time 75 --retry 1 "https://github.com/$Repository/releases/download/v$Version/$exeName" --output $exe
+            if ($LASTEXITCODE -ne 0) { throw "Official EXE download failed for v$Version" }
+            if ((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant() -ne $Digest) { throw "Official EXE digest mismatch for v$Version" }
+            if ((Get-Item $exe).VersionInfo.ProductVersion -ne $Version) { throw "Official EXE version mismatch for v$Version" }
+            @{version = $Version; executable = @{sha256 = $Digest}} | ConvertTo-Json |
+              Set-Content -LiteralPath (Join-Path $Directory.FullName 'release-manifest.json') -Encoding utf8NoBOM
+            Write-Output "Verified official EXE for v$Version"
+          }
+          Get-VerifiedFixture $old 'sirarikako/CastoriceWish.Releases' '0.3.36' 'd42203d6fb37d4cb3eaa781b1f8b91b1860505a9d4f5b117995e03c1d3805014'
+          Get-VerifiedFixture $new 'sirarikako/CastoriceWish' '0.3.38' 'bcf9e1160c7856d0d9f14dbc27ee50470706a76542d170479e466a679ea0b1fd'
+          "CW_OLD=$($old.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CW_NEW=$($new.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Probe the official EXEs using isolated profiles
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $qa = (New-Item -ItemType Directory -Force '.qa').FullName
+          $originalTemp = $env:TEMP
+          $originalTmp = $env:TMP
+          $probes = @(
+            @{Name='old-isolated-temp'; Fixture=$env:CW_OLD; Port=9371; IsolateTemp=$true},
+            @{Name='old-normal-temp'; Fixture=$env:CW_OLD; Port=9372; IsolateTemp=$false},
+            @{Name='new-normal-temp'; Fixture=$env:CW_NEW; Port=9373; IsolateTemp=$false}
+          )
+          $results = @()
+          foreach ($probe in $probes) {
+            $root = (New-Item -ItemType Directory (Join-Path $qa $probe.Name)).FullName
+            $data = (New-Item -ItemType Directory (Join-Path $root 'CastoriceWish_Data')).FullName
+            $exe = Join-Path $root 'CastoriceWish-Portable.exe'
+            Copy-Item (Join-Path $probe.Fixture 'CastoriceWish-Portable.exe') $exe
+            $env:TEMP = $originalTemp
+            $env:TMP = $originalTmp
+            if ($probe.IsolateTemp) {
+              $env:TEMP = (New-Item -ItemType Directory (Join-Path $root 'temp')).FullName
+              $env:TMP = $env:TEMP
+            }
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$($probe.Port)"
+            $app = Start-Process -FilePath $exe -WorkingDirectory $root -PassThru
+            $open = $false
+            $title = ''
+            $events = @()
+            $pageCount = 0
+            try {
+              for ($attempt = 0; $attempt -lt 18; $attempt++) {
+                Start-Sleep -Seconds 1
+                $app.Refresh()
+                if ($app.HasExited) { break }
+                $title = $app.MainWindowTitle
+                $pages = curl.exe --silent --noproxy '*' --max-time 2 "http://127.0.0.1:$($probe.Port)/json/list" 2>$null
+                if ($LASTEXITCODE -eq 0 -and $pages) {
+                  $open = $true
+                  $pageCount = @($pages | Out-String | ConvertFrom-Json).Count
+                  if ($title) { break }
+                }
+              }
+              $log = Join-Path $data 'diagnostic.jsonl'
+              if (Test-Path -LiteralPath $log) {
+                $events = @(Get-Content -LiteralPath $log | ForEach-Object { ($_ | ConvertFrom-Json).event } | Select-Object -First 30)
+              }
+              $webviews = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+                Where-Object { $_.ParentProcessId -eq $app.Id -or ($_.CommandLine -and $_.CommandLine.Contains($root)) } |
+                ForEach-Object {
+                  @{
+                    parentIsApp = $_.ParentProcessId -eq $app.Id
+                    hasDebugPort = $_.CommandLine -match "--remote-debugging-port=$($probe.Port)( |$)"
+                  }
+                })
+              $item = @{
+                name=$probe.Name; port=$probe.Port; portResponded=$open; targets=$pageCount
+                title=$title; exited=$app.HasExited; events=$events; webviews=$webviews
+                hasInstancePid=(Test-Path -LiteralPath (Join-Path $data '.instance.pid'))
+              }
+              if ($app.HasExited) { $item.exitCode=$app.ExitCode }
+              $results += $item
+              $item | ConvertTo-Json -Depth 4 -Compress
+            } finally {
+              $app.Refresh()
+              if (-not $app.HasExited) {
+                $null = $app.CloseMainWindow()
+                if (-not $app.WaitForExit(5000)) { taskkill.exe /PID $app.Id /T /F | Out-Null }
+              }
+            }
+          }
+          $env:TEMP = $originalTemp
+          $env:TMP = $originalTmp
+          $results | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $qa 'webview-startup-probe.json') -Encoding utf8NoBOM
+      - name: Preserve startup observations
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CastoriceWish-v0.3.38-WebView-startup-observations
+          path: .qa/webview-startup-probe.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
