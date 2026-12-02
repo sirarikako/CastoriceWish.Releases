@@ -89,7 +89,13 @@ jobs:
         shell: powershell
         timeout-minutes: 9
         run: |
-          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+          Add-Type @'
+          using System.Runtime.InteropServices;
+          public static class NativeAcceptanceInput {
+            [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, System.UIntPtr extraInfo);
+          }
+          '@
           $labels = '{"hint":["\u67e5\u770b\u65b0\u7248\u672c v0.3.38","\u65b0\u7248\u672c v0.3.38","\u67e5\u770b\u65b0\u7248\u672c 0.3.38","\u53d1\u73b0\u65b0\u7248\u672c v0.3.38"],"update":["\u7acb\u5373\u66f4\u65b0","\u4e0b\u8f7d\u66f4\u65b0"],"install":["\u7acb\u5373\u5b89\u88c5","\u73b0\u5728\u5b89\u88c5"],"settings":["\u8bbe\u7f6e"],"check":["\u68c0\u67e5\u66f4\u65b0"],"latest":"\u5df2\u662f\u6700\u65b0\u7248\u672c"}' | ConvertFrom-Json
           $title = 'CastoriceWish release bridge acceptance'
           $env:TEMP = $env:CW_TEMP
@@ -117,12 +123,33 @@ jobs:
           function Find-Control($Window, $Names) {
             foreach ($name in $Names) {
               $condition = [System.Windows.Automation.PropertyCondition]::new($labelProperty, [string]$name)
-              $found = $Window.FindFirst($descendants, $condition)
-              if ($found -and $found.Current.IsEnabled) { return $found }
+              $buttonType = [System.Windows.Automation.PropertyCondition]::new(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button
+              )
+              $button = $Window.FindFirst($descendants, [System.Windows.Automation.AndCondition]::new($condition, $buttonType))
+              if ($button -and $button.Current.IsEnabled) { return $button }
             }
           }
           function Invoke-Control($Control) {
-            ($Control.GetCurrentPattern($invokePattern)).Invoke()
+            $pattern = $null
+            $name = $Control.Current.Name
+            if ($Control.TryGetCurrentPattern($invokePattern, [ref]$pattern)) {
+              $pattern.Invoke()
+              Write-Output "Invoked control: $name" | Write-Host
+              return
+            }
+            $Control.SetFocus()
+            Start-Sleep -Milliseconds 200
+            $bounds = $Control.Current.BoundingRectangle
+            if ($Control.Current.IsOffscreen -or $bounds.IsEmpty -or $bounds.Width -lt 1 -or $bounds.Height -lt 1) {
+              throw "Control is outside the visible test window: $name"
+            }
+            $point = [System.Drawing.Point]::new([int]($bounds.Left + $bounds.Width / 2), [int]($bounds.Top + $bounds.Height / 2))
+            [System.Windows.Forms.Cursor]::Position = $point
+            [NativeAcceptanceInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)
+            [NativeAcceptanceInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+            Write-Host "Clicked accessible control: $name"
           }
           $old = Start-Process -FilePath $env:CW_EXE -WorkingDirectory $env:CW_PORTABLE -PassThru
           $updated = $null
@@ -181,7 +208,7 @@ jobs:
             if ($window) {
               Write-Output 'Visible accessible control names at failure:'
               foreach ($element in $window.FindAll($descendants, $allCondition) | Select-Object -First 100) {
-                try { Write-Output $element.Current.Name } catch { }
+                try { Write-Output ("{0} [{1}]" -f $element.Current.Name, $element.Current.ControlType.ProgrammaticName) } catch { }
               }
             }
             throw
