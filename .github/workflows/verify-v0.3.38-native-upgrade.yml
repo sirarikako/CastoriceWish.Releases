@@ -96,7 +96,7 @@ jobs:
             [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, System.UIntPtr extraInfo);
           }
           '@
-          $labels = '{"hint":["\u67e5\u770b\u65b0\u7248\u672c v0.3.38","\u65b0\u7248\u672c v0.3.38","\u67e5\u770b\u65b0\u7248\u672c 0.3.38","\u53d1\u73b0\u65b0\u7248\u672c v0.3.38"],"update":["\u7acb\u5373\u66f4\u65b0","\u4e0b\u8f7d\u66f4\u65b0"],"install":["\u7acb\u5373\u5b89\u88c5","\u73b0\u5728\u5b89\u88c5"],"settings":["\u8bbe\u7f6e"],"check":["\u68c0\u67e5\u66f4\u65b0"],"latest":"\u5df2\u662f\u6700\u65b0\u7248\u672c"}' | ConvertFrom-Json
+          $labels = '{"hint":["\u67e5\u770b\u65b0\u7248\u672c v0.3.38","\u65b0\u7248\u672c v0.3.38","\u67e5\u770b\u65b0\u7248\u672c 0.3.38","\u53d1\u73b0\u65b0\u7248\u672c v0.3.38"],"update":["\u7acb\u5373\u66f4\u65b0","\u4e0b\u8f7d\u66f4\u65b0"],"install":["\u7acb\u5373\u5b89\u88c5","\u73b0\u5728\u5b89\u88c5"],"settings":["\u8bbe\u7f6e"],"check":["\u68c0\u67e5\u66f4\u65b0"],"latest":"\u5df2\u662f\u6700\u65b0\u7248\u672c","close":["\u5173\u95ed"]}' | ConvertFrom-Json
           $title = 'CastoriceWish release bridge acceptance'
           $env:TEMP = $env:CW_TEMP
           $env:TMP = $env:CW_TEMP
@@ -182,6 +182,7 @@ jobs:
                 if ($updatedId -ne $old.Id) { Get-Process -Id $updatedId -ErrorAction Stop }
               }
             }
+            $null = $updated.Handle
             $window = Wait-Value 'Official new native window' 55 { Get-Window $updated }
             Write-Output "Automatically upgraded and restarted v0.3.38 (PID $($updated.Id))"
             $settings = Wait-Value 'Settings button' 25 { Find-Control $window $labels.settings }
@@ -199,7 +200,12 @@ jobs:
               if (($items -join '|') -eq 'CastoriceWish_Data|CastoriceWish-Portable.exe') { return $true }
               if (($items -join '|') -eq 'CastoriceWish-Portable.exe|CastoriceWish_Data') { return $true }
             }
-            if (-not $updated.CloseMainWindow() -or -not $updated.WaitForExit(30000) -or $updated.ExitCode -ne 0) { throw 'Updated window did not close normally' }
+            $close = Wait-Value 'Normal close button in the updated window' 20 { Find-Control $window $labels.close }
+            Invoke-Control $close
+            if (-not $updated.WaitForExit(30000)) { throw 'Updated process did not exit after the close action' }
+            $exitCode = $updated.ExitCode
+            Write-Output "Updated process exit code: $exitCode"
+            if ($null -eq $exitCode -or $exitCode -ne 0) { throw 'Expected exit code zero after the normal close action' }
             $null = Wait-Value 'Isolated TEMP directory cleanup' 30 {
               return @(Get-ChildItem -LiteralPath $env:CW_TEMP -Force).Count -eq 0
             }
