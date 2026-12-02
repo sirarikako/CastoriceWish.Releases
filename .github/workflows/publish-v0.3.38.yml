@@ -1,0 +1,164 @@
+name: Publish CastoriceWish v0.3.38 in the legacy repository
+run-name: Publish legacy v0.3.38 and verify the real Windows upgrade
+
+on:
+  push:
+    branches: [ops/publish-v0.3.38-legacy]
+    paths: ['.github/workflows/publish-v0.3.38.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: castoricewish-v0.3.38-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'sirarikako/CastoriceWish.Releases'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: sirarikako/CastoriceWish.Releases
+      RELEASE_TAG: v0.3.38
+      RELEASE_TARGET: 2ba3aca3fc9ae8ea5d317a583a72a2f240cc4ee3
+    steps:
+      - name: Verify source Pages and publish the four legacy assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          download() {
+            curl --fail --silent --show-error --location --retry 4 --retry-all-errors --max-time 60 "$1" -o "$2"
+          }
+          assets=(CastoriceWish-Portable.exe CastoriceWish-Portable.zip SHA256SUMS.txt update.json)
+          source_repo=sirarikako/CastoriceWish
+          source_download="https://github.com/$source_repo/releases/download/$RELEASE_TAG"
+          declare -A digests=(
+            [CastoriceWish-Portable.exe]=bcf9e1160c7856d0d9f14dbc27ee50470706a76542d170479e466a679ea0b1fd
+            [CastoriceWish-Portable.zip]=9ae8c2aa347c00be3686b5d3d13ce23a5b943bc3ff1619c64524393844b42bac
+            [SHA256SUMS.txt]=b42a2af4382b11d3f6d278e511072df90beb23dc6c01808fc1922f99317ab13a
+            [update.json]=f426d432bd0347d27dc19950f2806bfc657c3f290438e564be0d56909056b359
+          )
+          download "https://api.github.com/repos/$source_repo/releases/latest" source-latest.json
+          jq -e --arg tag "$RELEASE_TAG" '.id == 465896390 and .tag_name == $tag and .draft == false and .prerelease == false' source-latest.json >/dev/null
+          download "https://sirarikako.github.io/CastoriceWish/update.json" source-pages.json
+          download "$source_download/update.json" source-release.json
+          cmp source-pages.json source-release.json
+          printf '%s  %s\n' '7b3f5e761a73d21ab27343d26d4811270b6ee13fd38144baefc5ea2059828cbf' source-release.json | sha256sum -c -
+          sed 's@"repository": "sirarikako/CastoriceWish"@"repository": "sirarikako/CastoriceWish.Releases"@' source-release.json > update.json
+          for asset in "${assets[@]}"; do
+            if [[ "$asset" != update.json ]]; then
+              download "$source_download/$asset" "$asset"
+            fi
+            printf '%s  %s\n' "${digests[$asset]}" "$asset" | sha256sum -c -
+          done
+          sha256sum -c SHA256SUMS.txt
+          gh release list --limit 100 --json tagName,isDraft > releases.json
+          release_state="$(jq -r --arg tag "$RELEASE_TAG" '.[] | select(.tagName == $tag) | .isDraft' releases.json)"
+          latest_id="$(gh api "repos/$GH_REPO/releases/latest" --jq '.id')"
+          if [[ "$release_state" != false ]]; then
+            [[ "$latest_id" == 441687619 ]]
+          fi
+          if [[ -z "$release_state" ]]; then
+            tag_count="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$RELEASE_TAG" --jq 'length')"
+            [[ "$tag_count" == 0 ]]
+            gh release create "$RELEASE_TAG" "${assets[@]}" --draft --target "$RELEASE_TARGET" \
+              --title 'CastoriceWish v0.3.38' --notes-file - <<'NOTES'
+          这是旧发行仓库的最后一个过渡版本。已安装的用户可从应用内由 v0.3.36 升级。升级后，应用会通过新仓库检查后续版本。
+          
+          [新的 CastoriceWish 下载入口](https://github.com/sirarikako/CastoriceWish/releases/latest)
+          NOTES
+            release_state=true
+          fi
+          release_id="$(gh release view "$RELEASE_TAG" --json databaseId,targetCommitish --jq "select(.targetCommitish == \"$RELEASE_TARGET\") | .databaseId")"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$release_id" > release.json
+          jq -e '.prerelease == false and (.assets | length == 4)' release.json >/dev/null
+          for asset in "${assets[@]}"; do
+            asset_id="$(jq -er --arg name "$asset" --arg digest "sha256:${digests[$asset]}" '.assets[] | select(.name == $name and .state == "uploaded" and .digest == $digest) | .id' release.json)"
+            gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset_id" > downloaded
+            cmp "$asset" downloaded
+          done
+          if [[ "$release_state" == true ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false --latest
+          fi
+          for asset in "${assets[@]}"; do
+            download "https://github.com/$GH_REPO/releases/download/$RELEASE_TAG/$asset" downloaded
+            cmp "$asset" downloaded
+          done
+          [[ "$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')" == "$RELEASE_TARGET" ]]
+          [[ "$(gh api "repos/$GH_REPO/releases/latest" --jq '.id')" == "$release_id" ]]
+          gh workflow run deploy-update-pages.yml --ref main
+          for attempt in {1..36}; do
+            if curl --fail --silent --show-error --location --max-time 10 \
+              'https://sirarikako.github.io/CastoriceWish.Releases/update.json' -o deployed.json \
+              && cmp --silent update.json deployed.json; then
+              sha256sum deployed.json
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'Legacy Pages did not serve the verified v0.3.38 manifest within the verification window.' >&2
+          exit 1
+
+  online-upgrade:
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: sirarikako/CastoriceWish
+          ref: 1febfa2762808a9edc76da12d546d425b4aaf8e4
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Run the public bridge acceptance test using the official EXEs
+        shell: pwsh
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
+          $exeName = 'CastoriceWish-Portable.exe'
+          $fixtures = New-Item -ItemType Directory (Join-Path $env:RUNNER_TEMP 'castoricewish-bridge-input')
+          $old = New-Item -ItemType Directory (Join-Path $fixtures.FullName 'old')
+          $new = New-Item -ItemType Directory (Join-Path $fixtures.FullName 'new')
+          function Get-VerifiedFixture($Directory, $Repository, $Version, $Digest) {
+            $exe = Join-Path $Directory.FullName $exeName
+            Invoke-WebRequest -Uri "https://github.com/$Repository/releases/download/v$Version/$exeName" -OutFile $exe
+            if ((Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant() -ne $Digest) {
+              throw "Official EXE digest mismatch for v$Version"
+            }
+            if ((Get-Item $exe).VersionInfo.ProductVersion -ne $Version) {
+              throw "Official EXE version mismatch for v$Version"
+            }
+            @{version = $Version; executable = @{sha256 = $Digest}} | ConvertTo-Json |
+              Set-Content -LiteralPath (Join-Path $Directory.FullName 'release-manifest.json') -Encoding utf8NoBOM
+          }
+          Get-VerifiedFixture $old 'sirarikako/CastoriceWish.Releases' '0.3.36' 'd42203d6fb37d4cb3eaa781b1f8b91b1860505a9d4f5b117995e03c1d3805014'
+          Get-VerifiedFixture $new 'sirarikako/CastoriceWish' '0.3.38' 'bcf9e1160c7856d0d9f14dbc27ee50470706a76542d170479e466a679ea0b1fd'
+          node --import tsx tests/app-update-public.mjs --bridge --old $old.FullName --new $new.FullName
+          $status = $LASTEXITCODE
+          $results = @(Get-ChildItem '.qa/public-update-*/result.json' -File)
+          if ($results.Count -eq 1) {
+            $acceptance = Get-Content -LiteralPath $results[0].FullName -Raw | ConvertFrom-Json
+            foreach ($check in $acceptance.checks) {
+              Write-Output ("{0}: {1}" -f $check.passed, $check.name)
+            }
+            if (-not $acceptance.passed) { throw 'Online upgrade verification failed' }
+          }
+          if ($status -ne 0 -or $results.Count -ne 1) { throw 'Expected one successful acceptance result' }
+      - name: Preserve the synthetic upgrade verification result
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CastoriceWish-v0.3.36-to-v0.3.38-online-verification
+          path: .qa/public-update-*/result.json
+          if-no-files-found: ignore
+          retention-days: 14
